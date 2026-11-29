@@ -1,0 +1,10 @@
+// Configuration du projet Firebase « ose-prier ».
+// Ces valeurs ne sont pas secrètes : la sécurité est assurée par les règles Firestore.
+export const firebaseConfig = {
+  apiKey: "AIzaSyBrkhIGnRw6trzcO1vAQcma50gDDpcVyWU",
+  authDomain: "ose-prier.firebaseapp.com",
+  projectId: "ose-prier",
+  storageBucket: "ose-prier.firebasestorage.app",
+  messagingSenderId: "432738210321",
+  appId: "1:432738210321:web:4fc117c8e67e77dd2157b0"
+};

@@ -1,0 +1,64 @@
+rules_version = '2';
+
+// Règles de sécurité OSE.
+// Rôles : 'public' (ceux qui suivent), 'intercesseur', 'equipe'.
+// Cercles des sujets : 'public', 'intercesseurs', 'equipe'.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function profilePath() { return /databases/$(database)/documents/users/$(request.auth.uid); }
+    function hasProfile() { return signedIn() && exists(profilePath()); }
+    function role() { return get(profilePath()).data.role; }
+    function isEquipe() { return hasProfile() && role() == 'equipe'; }
+
+    function canSee(circle) {
+      return hasProfile() && (
+        (circle == 'public' && role() in ['public', 'intercesseur', 'equipe']) ||
+        (circle == 'intercesseurs' && role() in ['intercesseur', 'equipe']) ||
+        (circle == 'equipe' && role() == 'equipe')
+      );
+    }
+
+    // Seul le changement de SA PROPRE présence dans prayedBy est autorisé.
+    function onlyMyPrayerChanged() {
+      let before = resource.data.prayedBy.toSet();
+      let after = request.resource.data.prayedBy.toSet();
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['prayedBy'])
+        && after.difference(before).union(before.difference(after)).hasOnly([request.auth.uid]);
+    }
+
+    match /users/{uid} {
+      allow get: if signedIn() && (request.auth.uid == uid || isEquipe());
+      allow list: if isEquipe();
+      // Toute inscription démarre au niveau 'public'. Personne ne peut s'attribuer un rôle.
+      allow create: if signedIn() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['name', 'email', 'role', 'createdAt'])
+        && request.resource.data.role == 'public'
+        && request.resource.data.name is string && request.resource.data.name.size() <= 60;
+      // Seule l'équipe change les rôles.
+      allow update: if isEquipe()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['role'])
+        && request.resource.data.role in ['public', 'intercesseur', 'equipe'];
+      allow delete: if false;
+    }
+
+    match /subjects/{id} {
+      allow read: if canSee(resource.data.circle);
+      allow create: if isEquipe()
+        && request.resource.data.circle in ['public', 'intercesseurs', 'equipe']
+        && request.resource.data.prayedBy == []
+        && request.resource.data.title is string && request.resource.data.title.size() <= 140
+        && request.resource.data.detail is string && request.resource.data.detail.size() <= 2000;
+      allow update: if (isEquipe()
+          && request.resource.data.circle in ['public', 'intercesseurs', 'equipe'])
+        || (canSee(resource.data.circle) && onlyMyPrayerChanged());
+      allow delete: if isEquipe();
+    }
+
+    // Tout le reste est fermé.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
