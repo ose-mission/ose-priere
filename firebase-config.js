@@ -11,4 +11,4 @@ export const firebaseConfig = {
 
 // Clé publique des notifications (Paramètres du projet > Cloud Messaging >
 // Certificats Web Push > Paire de clés). Elle n'est pas secrète.
-export const vapidKey = BFhh3gif5W3uMoMSrXnzGt2I8M5VwsFcX9E_NdGFF-LITaUTcmHXXsAHFOKSgGYBdB6cG6JtCdYoTMrPDvUp0OQ;
+export const vapidKey = "BFhh3gif5W3uMoMSrXnzGt2I8M5VwsFcX9E_NdGFF-LITaUTcmHXXsAHFOKSgGYBdB6cG6JtCdYoTMrPDvUp0OQ";
