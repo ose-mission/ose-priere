@@ -11,6 +11,8 @@ service cloud.firestore {
     function hasProfile() { return signedIn() && exists(profilePath()); }
     function role() { return get(profilePath()).data.role; }
     function isEquipe() { return hasProfile() && role() == 'equipe'; }
+    // Éditeurs des nouvelles : membres de l'équipe avec editor == true.
+    function isEditor() { return isEquipe() && get(profilePath()).data.get('editor', false) == true; }
 
     function canSee(circle) {
       return hasProfile() && (
@@ -36,10 +38,13 @@ service cloud.firestore {
         && request.resource.data.keys().hasOnly(['name', 'email', 'role', 'createdAt'])
         && request.resource.data.role == 'public'
         && request.resource.data.name is string && request.resource.data.name.size() <= 60;
-      // Seule l'équipe change les rôles.
-      allow update: if isEquipe()
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['role'])
-        && request.resource.data.role in ['public', 'intercesseur', 'equipe'];
+      // Seule l'équipe change les rôles ; seuls les éditeurs désignent d'autres éditeurs.
+      allow update: if (isEquipe()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['role'])
+          && request.resource.data.role in ['public', 'intercesseur', 'equipe'])
+        || (isEditor()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['editor'])
+          && request.resource.data.editor is bool);
       allow delete: if false;
     }
 
@@ -64,6 +69,17 @@ service cloud.firestore {
     }
 
     // Tout le reste est fermé.
+    match /news/{id} {
+      allow read: if canSee(resource.data.circle);
+      allow create, update: if isEditor()
+        && request.resource.data.circle in ['public', 'intercesseurs', 'equipe']
+        && request.resource.data.title is string && request.resource.data.title.size() <= 140
+        && request.resource.data.text is string && request.resource.data.text.size() <= 5000
+        && request.resource.data.photos is list && request.resource.data.photos.size() <= 2
+        && request.resource.data.link is string && request.resource.data.link.size() <= 500;
+      allow delete: if isEditor();
+    }
+
     match /{document=**} {
       allow read, write: if false;
     }

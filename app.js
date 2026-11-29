@@ -32,6 +32,7 @@ const state = {
   profile: null,     // { name, email, role }
   subjects: [],      // sujets visibles
   members: [],       // équipe seulement
+  news: [],          // nouvelles visibles
   tab: 'accueil',
   filter: 'tous',
   unsub: []
@@ -76,9 +77,11 @@ const ICON = {
   list: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
   people: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.5 3.4-5.5 6.5-5.5s5.7 2 6.5 5.5"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18.5 14.8c1.6.8 2.7 2.6 3 5.2"/>',
   user: '<circle cx="12" cy="8" r="4"/><path d="M4 21c1-4 4.2-6 8-6s7 2 8 6"/>',
-  check: '<path d="M20 6 9 17l-5-5"/>'
+  check: '<path d="M20 6 9 17l-5-5"/>',
+  news: '<path d="M4 5h13v14H6a2 2 0 0 1-2-2z"/><path d="M17 9h3v8a2 2 0 0 1-2 2"/><path d="M8 9h5M8 13h5"/>'
 };
 const isEquipe = () => state.profile?.role === 'equipe';
+const isEditor = () => isEquipe() && state.profile?.editor === true;
 function frError(e) {
   const c = e?.code || '';
   if (c.includes('invalid-credential') || c.includes('wrong-password') || c.includes('user-not-found')) return 'E-mail ou mot de passe incorrect.';
@@ -273,11 +276,23 @@ function subscribe() {
       if (['accueil', 'sujets'].includes(state.tab)) render();
     }, (e) => toast(frError(e))));
   }
+  const newsByCircle = {};
+  for (const c of circles) {
+    const q = query(collection(db, 'news'), where('circle', '==', c));
+    state.unsub.push(onSnapshot(q, (snap) => {
+      newsByCircle[c] = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      state.news = Object.values(newsByCircle).flat()
+        .sort((a, b) => (b.createdAt?.toMillis?.() || Date.now()) - (a.createdAt?.toMillis?.() || Date.now()));
+      if (['accueil', 'nouvelles'].includes(state.tab)) render();
+    }, (e) => toast(frError(e))));
+  }
   if (isEquipe()) {
     state.unsub.push(onSnapshot(collection(db, 'users'), (snap) => {
       state.members = snap.docs.map((d) => ({ id: d.id, ...d.data() }))
         .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'fr'));
-      if (state.tab === 'membres') render();
+      const me = state.members.find((m) => m.id === state.user.uid);
+      if (me) state.profile = { ...state.profile, ...me };
+      if (['membres', 'nouvelles', 'accueil'].includes(state.tab)) render();
     }, (e) => toast(frError(e))));
   }
 }
@@ -328,6 +343,147 @@ function subjectCard(s) {
   );
 }
 
+// ---------- Nouvelles ----------
+const MAX_PHOTOS = 2;
+const PHOTO_MAX_CHARS = 240000; // ~180 Ko par photo, pour rester gratuit (photo stockée avec la nouvelle)
+function fmtDate(ts) {
+  const d = ts?.toDate?.(); if (!d) return 'à l’instant';
+  return d.toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' });
+}
+async function compressPhoto(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image(); img.src = url; await img.decode();
+    let max = 1280, q = 0.72;
+    for (let i = 0; i < 8; i++) {
+      const scale = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+      const c = document.createElement('canvas');
+      c.width = Math.round(img.naturalWidth * scale); c.height = Math.round(img.naturalHeight * scale);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      const out = c.toDataURL('image/jpeg', q);
+      if (out.length <= PHOTO_MAX_CHARS) return out;
+      max = Math.round(max * 0.8); q = Math.max(0.5, q - 0.06);
+    }
+    throw new Error('too-big');
+  } finally { URL.revokeObjectURL(url); }
+}
+const safeLink = (u) => /^https:\/\/[^\s]+$/i.test(u || '') ? u : '';
+
+function newsCard(n, compact = false) {
+  const link = safeLink(n.link);
+  return h('article', { class: 'card' },
+    h('div', { class: 'tags' },
+      h('span', { class: 'tag' }, CIRCLE_LABEL[n.circle] || n.circle),
+      n.circle === 'equipe' ? h('span', { class: 'tag private' }, 'Confidentiel') : null,
+      h('span', { class: 'small muted' }, fmtDate(n.createdAt))),
+    h('h3', { class: 'title' }, n.title),
+    (n.photos || []).length ? h('div', { class: 'photos' },
+      (n.photos || []).map((p) => h('img', { src: p, alt: '', loading: 'lazy' }))) : null,
+    n.text ? h('p', { class: 'detail', style: compact ? 'display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden' : null }, n.text) : null,
+    compact && n.text && n.text.length > 220 ? h('button', { class: 'btn link', style: 'align-self:flex-start', onclick: () => { state.tab = 'nouvelles'; render(); } }, 'Lire la suite') : null,
+    link ? h('a', { class: 'btn', href: link, target: '_blank', rel: 'noopener noreferrer' }, n.linkLabel || 'Ouvrir le lien') : null,
+    isEquipe() ? h('button', {
+      class: 'btn primary', onclick: () => viewSubjectForm(null, { title: 'Pour : ' + n.title, circle: n.circle })
+    }, 'Prier pour ça') : null,
+    isEditor() && !compact ? h('div', { class: 'row' },
+      h('button', { class: 'btn link', onclick: () => viewNewsForm(n) }, 'Modifier'),
+      h('button', {
+        class: 'btn link', onclick: async () => {
+          if (!confirm('Supprimer définitivement cette nouvelle ?')) return;
+          try { await deleteDoc(doc(db, 'news', n.id)); toast('Nouvelle supprimée.'); }
+          catch (e) { toast(frError(e)); }
+        }
+      }, 'Supprimer')) : null
+  );
+}
+
+function viewNouvelles() {
+  mount(
+    h('div', { class: 'row' },
+      h('h1', {}, 'Nouvelles'),
+      isEditor() ? h('button', { class: 'btn dark', onclick: () => viewNewsForm() }, '+ Publier') : null),
+    state.news.length ? state.news.map((n) => newsCard(n)) : h('p', { class: 'muted' }, 'Pas encore de nouvelles.')
+  );
+}
+
+function viewNewsForm(n = null) {
+  let photos = [...(n?.photos || [])];
+  const err = h('p', { class: 'error', role: 'alert' });
+  const title = h('input', { type: 'text', required: true, maxlength: '140', value: n?.title || '' });
+  const text = h('textarea', { maxlength: '5000', style: 'min-height: 180px' }); text.value = n?.text || '';
+  const link = h('input', { type: 'url', inputmode: 'url', placeholder: 'https://…', maxlength: '500', value: n?.link || '' });
+  const linkLabel = h('input', { type: 'text', maxlength: '40', placeholder: 'Lire la newsletter', value: n?.linkLabel || '' });
+  const circle = h('select', {},
+    ['public', 'intercesseurs', 'equipe'].map((c) => h('option', { value: c, selected: (n?.circle || 'public') === c }, CIRCLE_LABEL[c])));
+  const notify = h('input', { type: 'checkbox', checked: true, style: 'min-height: 0; width: 22px; height: 22px' });
+  const thumbs = h('div', { class: 'photos' });
+  const fileInput = h('input', { type: 'file', accept: 'image/*', multiple: true, style: 'display:none' });
+  const addPhoto = h('button', { class: 'btn', type: 'button', onclick: () => fileInput.click() }, '+ Ajouter une photo');
+  const submit = h('button', { class: 'btn primary block', type: 'submit' }, n ? 'Enregistrer' : 'Publier la nouvelle');
+
+  function drawThumbs() {
+    thumbs.replaceChildren(...photos.map((p, i) => h('div', { class: 'thumb' },
+      h('img', { src: p, alt: `Photo ${i + 1}` }),
+      h('button', { type: 'button', class: 'btn', 'aria-label': `Retirer la photo ${i + 1}`, onclick: () => { photos.splice(i, 1); drawThumbs(); } }, 'Retirer'))));
+    addPhoto.hidden = photos.length >= MAX_PHOTOS;
+  }
+  fileInput.addEventListener('change', async () => {
+    const files = [...fileInput.files].slice(0, MAX_PHOTOS - photos.length);
+    fileInput.value = '';
+    addPhoto.disabled = true; addPhoto.textContent = 'Préparation…';
+    for (const f of files) {
+      try { photos.push(await compressPhoto(f)); }
+      catch { toast('Cette photo n’a pas pu être ajoutée.'); }
+    }
+    addPhoto.disabled = false; addPhoto.textContent = '+ Ajouter une photo';
+    drawThumbs();
+  });
+  drawThumbs();
+
+  mount(
+    h('button', { class: 'btn link', onclick: () => { state.tab = 'nouvelles'; render(); } }, '← Retour'),
+    h('h1', {}, n ? 'Modifier la nouvelle' : 'Nouvelle nouvelle'),
+    h('form', {
+      onsubmit: async (e) => {
+        e.preventDefault(); err.textContent = '';
+        const l = link.value.trim();
+        if (l && !safeLink(l)) { err.textContent = 'Le lien doit commencer par https://'; return; }
+        submit.disabled = true;
+        const data = {
+          title: title.value.trim(), text: text.value.trim(), circle: circle.value,
+          link: l, linkLabel: linkLabel.value.trim(), photos
+        };
+        try {
+          if (n) await updateDoc(doc(db, 'news', n.id), data);
+          else await addDoc(collection(db, 'news'), {
+            ...data, author: state.profile.name || '', authorUid: state.user.uid,
+            notifyPending: notify.checked, createdAt: serverTimestamp()
+          });
+          toast(n ? 'Nouvelle modifiée.' : 'Nouvelle publiée.');
+          state.tab = 'nouvelles'; render();
+        } catch (e2) {
+          err.textContent = String(e2?.message || '').includes('exceeds the maximum')
+            ? 'Les photos sont trop lourdes. Retire-en une.' : frError(e2);
+          submit.disabled = false;
+        }
+      }
+    },
+      h('label', {}, 'Titre', title),
+      h('label', {}, 'Texte', text),
+      h('div', { class: 'card', style: 'gap: 12px' },
+        h('strong', {}, `Photos (${MAX_PHOTOS} maximum)`), thumbs, addPhoto, fileInput),
+      h('label', {}, 'Lien (newsletter, vidéo, article… facultatif)', link),
+      h('label', {}, 'Texte du bouton (facultatif)', linkLabel),
+      h('label', {}, 'Qui peut la voir ?', circle),
+      n ? null : h('label', { style: 'flex-direction: row; align-items: center; gap: 10px; font-weight: 500' },
+        notify, 'Envoyer une notification aux personnes concernées'),
+      h('div', { class: 'notice' },
+        h('strong', {}, 'Sécurité : '),
+        'aucun visage, prénom ni lieu permettant de reconnaître un enfant ou un ado en dehors du cercle Équipe. Pas de lieu sensible en Public.'),
+      err, submit)
+  );
+}
+
 // ---------- Vues ----------
 function viewAccueil() {
   const current = state.subjects.filter((s) => s.status !== 'exauce');
@@ -351,6 +507,9 @@ function viewAccueil() {
       ? h('div', { class: 'notice' }, 'Tu vois les sujets publics. Pour recevoir les sujets détaillés, demande à l’équipe de te passer intercesseur.')
       : null,
     notifCard(),
+    state.news[0] ? h('div', { class: 'row' }, h('h2', {}, 'Dernière nouvelle'),
+      h('button', { class: 'btn link', onclick: () => { state.tab = 'nouvelles'; render(); } }, 'Tout voir')) : null,
+    state.news[0] ? newsCard(state.news[0], true) : null,
     answered.length ? h('h2', {}, 'Prières exaucées') : null,
     answered.map(subjectCard),
     installHint()
@@ -374,12 +533,12 @@ function viewSujets() {
   );
 }
 
-function viewSubjectForm(s = null) {
+function viewSubjectForm(s = null, prefill = {}) {
   const err = h('p', { class: 'error', role: 'alert' });
-  const title = h('input', { type: 'text', required: true, maxlength: '140', value: s?.title || '' });
+  const title = h('input', { type: 'text', required: true, maxlength: '140', value: s?.title || (prefill.title || '').slice(0, 140) });
   const detail = h('textarea', { maxlength: '2000' }); detail.value = s?.detail || '';
   const circle = h('select', {},
-    ['public', 'intercesseurs', 'equipe'].map((c) => h('option', { value: c, selected: (s?.circle || 'intercesseurs') === c }, CIRCLE_LABEL[c])));
+    ['public', 'intercesseurs', 'equipe'].map((c) => h('option', { value: c, selected: (s?.circle || prefill.circle || 'intercesseurs') === c }, CIRCLE_LABEL[c])));
   const notify = h('input', { type: 'checkbox', checked: true, style: 'min-height: 0; width: 22px; height: 22px' });
   const submit = h('button', { class: 'btn primary block', type: 'submit' }, s ? 'Enregistrer' : 'Publier le sujet');
 
@@ -439,8 +598,18 @@ function viewMembres() {
               catch (e2) { toast(frError(e2)); e.target.value = m.role; }
             }
           }, groups.map((r) => h('option', { value: r, selected: m.role === r }, ROLE_LABEL[r])));
+          const editorBox = (isEditor() && m.role === 'equipe') ? h('label', { style: 'flex-direction: row; align-items: center; gap: 8px; font-weight: 500; font-size: 13px' },
+            h('input', {
+              type: 'checkbox', checked: m.editor === true, style: 'min-height: 0; width: 20px; height: 20px',
+              onchange: async (e) => {
+                if (m.id === state.user.uid && !e.target.checked &&
+                    !confirm('Tu ne pourras plus publier de nouvelles. Continuer ?')) { e.target.checked = true; return; }
+                try { await updateDoc(doc(db, 'users', m.id), { editor: e.target.checked }); toast(e.target.checked ? `${m.name} peut publier les nouvelles.` : `${m.name} ne publie plus les nouvelles.`); }
+                catch (e2) { toast(frError(e2)); e.target.checked = !e.target.checked; }
+              }
+            }), 'Publie les nouvelles') : null;
           return h('div', { class: 'member' },
-            h('div', {}, h('div', {}, h('strong', {}, m.name || '—')), h('div', { class: 'small muted' }, m.email || '')),
+            h('div', {}, h('div', {}, h('strong', {}, m.name || '—')), h('div', { class: 'small muted' }, m.email || ''), editorBox),
             sel);
         }) : h('p', { class: 'small muted' }, 'Personne pour l’instant.'));
     })
@@ -465,6 +634,7 @@ function viewProfil() {
 function renderNav() {
   const tabs = [
     ['accueil', 'Accueil', ICON.home],
+    ['nouvelles', 'Nouvelles', ICON.news],
     ['sujets', 'Sujets', ICON.list],
     isEquipe() ? ['membres', 'Membres', ICON.people] : null,
     ['profil', 'Profil', ICON.user]
@@ -480,7 +650,7 @@ function renderNav() {
 function render() {
   if (!state.user || !state.profile) return;
   renderNav();
-  ({ accueil: viewAccueil, sujets: viewSujets, membres: isEquipe() ? viewMembres : viewAccueil, profil: viewProfil }[state.tab] || viewAccueil)();
+  ({ accueil: viewAccueil, nouvelles: viewNouvelles, sujets: viewSujets, membres: isEquipe() ? viewMembres : viewAccueil, profil: viewProfil }[state.tab] || viewAccueil)();
 }
 
 // ---------- Démarrage ----------

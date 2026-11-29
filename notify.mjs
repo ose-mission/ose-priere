@@ -23,11 +23,12 @@ admin.initializeApp({ credential: admin.credential.cert(JSON.parse(process.env.F
 const db = admin.firestore();
 const fcm = admin.messaging();
 
-const [newSnap, answeredSnap] = await Promise.all([
+const [newSnap, answeredSnap, newsSnap] = await Promise.all([
   db.collection('subjects').where('notifyPending', '==', true).get(),
-  db.collection('subjects').where('answeredPending', '==', true).get()
+  db.collection('subjects').where('answeredPending', '==', true).get(),
+  db.collection('news').where('notifyPending', '==', true).get()
 ]);
-if (newSnap.empty && answeredSnap.empty) {
+if (newSnap.empty && answeredSnap.empty && newsSnap.empty) {
   console.log('Rien à envoyer.');
   process.exit(0);
 }
@@ -50,6 +51,12 @@ function message(subject, kind) {
       body: confidential ? 'Un sujet confidentiel vient d’être partagé.' : subject.title
     };
   }
+  if (kind === 'news') {
+    return {
+      title: confidential ? 'Nouvelles de l’équipe (Équipe)' : 'Nouvelles d’OSE.',
+      body: confidential ? 'De nouvelles infos ont été partagées dans le cercle Équipe.' : subject.title
+    };
+  }
   return {
     title: 'Prière exaucée',
     body: confidential ? 'Un sujet de l’équipe a été exaucé.' : subject.title
@@ -58,7 +65,7 @@ function message(subject, kind) {
 
 async function send(subject, kind) {
   const allowed = WHO_SEES[subject.circle] || [];
-  const targets = devices.filter((d) => allowed.includes(roles[d.uid]) && !(kind === 'new' && d.uid === subject.authorUid));
+  const targets = devices.filter((d) => allowed.includes(roles[d.uid]) && !((kind === 'new' || kind === 'news') && d.uid === subject.authorUid));
   const { title, body } = message(subject, kind);
   let ok = 0;
   for (let i = 0; i < targets.length; i += 500) {
@@ -88,4 +95,9 @@ for (const d of answeredSnap.docs) {
   const r = await send(d.data(), 'answered');
   await d.ref.update({ answeredPending: false, answeredNotified: true });
   console.log(`Exaucé ${d.id} : ${r.ok}/${r.total} appareils.`);
+}
+for (const d of newsSnap.docs) {
+  const r = await send(d.data(), 'news');
+  await d.ref.update({ notifyPending: false, notifiedAt: admin.firestore.FieldValue.serverTimestamp() });
+  console.log(`Nouvelle ${d.id} : ${r.ok}/${r.total} appareils.`);
 }

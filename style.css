@@ -115,3 +115,11 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-
 }
 .member { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .member select { min-height: 44px; padding: 8px 10px; font-size: 14px; }
+
+/* Nouvelles : photos */
+.photos { display: grid; grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); gap: 8px; }
+.photos img { width: 100%; aspect-ratio: 4 / 3; object-fit: cover; border-radius: 12px; display: block; background: #F0EFEB; }
+.photos:has(img:only-child) img { aspect-ratio: auto; max-height: 420px; }
+.thumb { display: flex; flex-direction: column; gap: 6px; }
+.thumb .btn { min-height: 40px; font-size: 13px; padding: 0 10px; }
+.nav button { font-size: 11px; }
