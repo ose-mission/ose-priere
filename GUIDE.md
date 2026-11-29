@@ -104,3 +104,51 @@ Quand tu modifies des fichiers, change aussi `ose-v1` en `ose-v2` (puis v3…) e
 - **Semaine 2** : nouvelles du terrain et chaîne de prière (créneaux à l'heure de La Réunion et de la France/Belgique).
 - **Semaine 3** : notifications et rappels.
 - **Semaines 4 à 6** : test avec l'équipe et quelques intercesseurs, puis corrections.
+
+---
+
+# Notifications (mise à jour)
+
+Ce que l'appli envoie :
+- **Nouveau sujet** : à toutes les personnes du cercle concerné, si « Envoyer une notification » est coché (c'est le cas par défaut). La personne qui publie ne la reçoit pas.
+- **Prière exaucée** : quand l'équipe marque un sujet « Exaucé ».
+- Les sujets **Équipe** s'affichent sans leur titre sur l'écran verrouillé (« Un sujet confidentiel vient d'être partagé »).
+
+Délai : l'envoi part automatiquement toutes les 10 minutes, donc comptez entre quelques minutes et environ 20 minutes. Coût : 0 €.
+
+## A. Créer la clé publique des notifications (Firebase)
+Paramètres du projet (roue dentée) › **Cloud Messaging** › **Certificats Web Push** › **Générer une paire de clés**. Copie la clé affichée (elle n'est pas secrète).
+
+## B. Créer la clé privée du serveur (Firebase) — SECRÈTE
+Paramètres du projet › **Comptes de service** › **Générer une nouvelle clé privée** → un fichier `.json` se télécharge.
+- Ne l'envoie à personne, ne le dépose pas dans le dépôt GitHub.
+- Il sert uniquement à l'étape C, puis tu le supprimes de ton ordinateur.
+
+## C. Donner cette clé à GitHub, de façon protégée
+Dépôt `ose-priere` › **Settings** › **Secrets and variables** › **Actions** › **New repository secret**
+- Name : `FIREBASE_SERVICE_ACCOUNT`
+- Secret : ouvre le fichier `.json` avec TextEdit, copie **tout** son contenu, colle-le ici → **Add secret**.
+Puis supprime le fichier `.json` (et vide la corbeille).
+
+## D. Mettre à jour les règles Firestore
+Firestore Database › Règles : copie le contenu du nouveau fichier `firestore.rules` à la place de l'ancien → Publier.
+
+## E. Déposer les nouveaux fichiers sur GitHub
+**Add file › Upload files** → glisse `app.js`, `sw.js`, `firebase-config.js`, `firestore.rules`, `GUIDE.md` et le dossier `scripts` → Commit changes.
+
+## F. Coller la clé publique
+Sur GitHub, ouvre `firebase-config.js` › icône crayon › remplace `A_REMPLIR` (dernière ligne, `vapidKey`) par la clé de l'étape A › Commit changes.
+
+## G. Créer l'envoi automatique
+**Add file › Create new file** → nom : `.github/workflows/notify.yml` (tape-le tel quel, les `/` créent les dossiers) → colle le contenu du fichier `notify.yml` → Commit changes.
+Puis onglet **Actions** → si GitHub le demande, active les workflows → clique **Notifications OSE** › **Run workflow**. Au bout d'une minute, une coche verte doit apparaître.
+
+## H. Activer sur chaque téléphone
+Ouvre l'appli **depuis son icône** sur l'écran d'accueil → bouton **Activer les notifications** → Autoriser.
+
+## Tester
+Marque le sujet de test « Exaucé » : tous les appareils activés (le tien compris) reçoivent « Prière exaucée » dans les 10 à 20 minutes.
+
+## Bon à savoir
+- GitHub met en pause l'envoi automatique d'un dépôt public après 60 jours sans aucune modification du dépôt. Tu recevras un e-mail : il suffit alors de cliquer **Enable workflow** dans l'onglet Actions (ou de faire n'importe quelle petite modification dans le dépôt).
+- Si quelqu'un ne reçoit rien : vérifier que l'appli est installée sur l'écran d'accueil (indispensable sur iPhone), que les notifications sont autorisées dans les réglages du téléphone, et que la personne est bien dans le bon cercle.

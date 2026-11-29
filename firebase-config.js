@@ -8,3 +8,7 @@ export const firebaseConfig = {
   messagingSenderId: "432738210321",
   appId: "1:432738210321:web:4fc117c8e67e77dd2157b0"
 };
+
+// Clé publique des notifications (Paramètres du projet > Cloud Messaging >
+// Certificats Web Push > Paire de clés). Elle n'est pas secrète.
+export const vapidKey = "A_REMPLIR";

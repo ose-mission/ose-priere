@@ -1,6 +1,21 @@
 // Service worker : permet l'installation et garde l'interface disponible hors connexion.
 // Les données (sujets, membres) viennent toujours de Firebase, jamais du cache.
-const CACHE = 'ose-v1';
+// Notifications (Firebase Cloud Messaging) : affiche les notifications reçues quand l'appli est fermée.
+importScripts(
+  'https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js',
+  'https://www.gstatic.com/firebasejs/10.12.2/firebase-messaging-compat.js'
+);
+firebase.initializeApp({
+  apiKey: "AIzaSyBrkhIGnRw6trzcO1vAQcma50gDDpcVyWU",
+  authDomain: "ose-prier.firebaseapp.com",
+  projectId: "ose-prier",
+  storageBucket: "ose-prier.firebasestorage.app",
+  messagingSenderId: "432738210321",
+  appId: "1:432738210321:web:4fc117c8e67e77dd2157b0"
+});
+firebase.messaging();
+
+const CACHE = 'ose-v2';
 const SHELL = [
   './', './index.html', './style.css', './app.js', './firebase-config.js', './manifest.webmanifest',
   './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png', './icons/logo.jpg'

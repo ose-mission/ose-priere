@@ -8,7 +8,10 @@ import {
   getFirestore, doc, getDoc, setDoc, addDoc, updateDoc, deleteDoc, collection, query, where,
   onSnapshot, arrayUnion, arrayRemove, serverTimestamp
 } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
-import { firebaseConfig } from './firebase-config.js';
+import {
+  getMessaging, getToken, deleteToken, onMessage, isSupported
+} from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-messaging.js';
+import { firebaseConfig, vapidKey } from './firebase-config.js';
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
@@ -85,6 +88,81 @@ function frError(e) {
 }
 
 // ---------- Écran de connexion ----------
+// ---------- Notifications ----------
+const TOKEN_KEY = 'ose-notif-token';
+const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
+const isStandalone = () => window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+let messaging = null;
+async function getMessagingSafe() {
+  if (messaging) return messaging;
+  try { if (!(await isSupported())) return null; } catch { return null; }
+  messaging = getMessaging(app);
+  onMessage(messaging, (p) => toast(`${p.notification?.title || 'OSE.'} — ${p.notification?.body || ''}`));
+  return messaging;
+}
+const tokenId = (t) => t.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 900);
+function notifStatus() {
+  if (!('Notification' in window) || !('serviceWorker' in navigator)) return (isIOS && !isStandalone()) ? 'install' : 'unsupported';
+  if (Notification.permission === 'denied') return 'denied';
+  if (Notification.permission === 'granted' && localStorage.getItem(TOKEN_KEY)) return 'on';
+  return 'off';
+}
+async function registerToken(m) {
+  const reg = await navigator.serviceWorker.register('sw.js');
+  await navigator.serviceWorker.ready;
+  const token = await getToken(m, { vapidKey, serviceWorkerRegistration: reg });
+  if (!token) throw new Error('no-token');
+  const old = localStorage.getItem(TOKEN_KEY);
+  if (old && old !== token) { try { await deleteDoc(doc(db, 'users', state.user.uid, 'tokens', tokenId(old))); } catch {} }
+  await setDoc(doc(db, 'users', state.user.uid, 'tokens', tokenId(token)), {
+    token, createdAt: serverTimestamp(), device: navigator.userAgent.slice(0, 120)
+  });
+  localStorage.setItem(TOKEN_KEY, token);
+}
+async function enableNotifications() {
+  if (!vapidKey || vapidKey.startsWith('A_REMPLIR')) { toast('Les notifications ne sont pas encore configurées.'); return; }
+  const m = await getMessagingSafe();
+  if (!m) { toast('Cet appareil ne permet pas les notifications.'); return; }
+  const perm = await Notification.requestPermission();
+  if (perm !== 'granted') { toast('Notifications refusées.'); render(); return; }
+  try { await registerToken(m); toast('Notifications activées.'); }
+  catch (e) { console.error(e); toast("Impossible d'activer les notifications. Réessaie."); }
+  render();
+}
+async function disableNotifications() {
+  const token = localStorage.getItem(TOKEN_KEY);
+  try {
+    if (token && state.user) await deleteDoc(doc(db, 'users', state.user.uid, 'tokens', tokenId(token)));
+    const m = await getMessagingSafe(); if (m) await deleteToken(m);
+  } catch (e) { console.error(e); }
+  localStorage.removeItem(TOKEN_KEY);
+}
+// Les jetons changent parfois : on le rafraîchit sans rien demander quand les notifications sont déjà actives.
+async function syncToken() {
+  if (notifStatus() !== 'on') return;
+  try { const m = await getMessagingSafe(); if (m) await registerToken(m); } catch (e) { console.error(e); }
+}
+async function logout() {
+  await disableNotifications();
+  await signOut(auth);
+}
+function notifCard(full = false) {
+  const st = notifStatus();
+  if (st === 'install') return h('div', { class: 'notice' }, h('strong', {}, 'Notifications : '),
+    'sur iPhone, installe d’abord l’appli (Safari › Partager › « Sur l’écran d’accueil »), puis ouvre-la depuis son icône pour les activer.');
+  if (st === 'unsupported') return full ? h('p', { class: 'small muted' }, 'Ce navigateur ne permet pas les notifications.') : null;
+  if (st === 'denied') return h('div', { class: 'notice' }, h('strong', {}, 'Notifications bloquées. '),
+    'Autorise-les pour OSE. dans les réglages du téléphone (Réglages › Notifications), puis rouvre l’appli.');
+  if (st === 'on') return full ? h('div', { class: 'card' },
+    h('strong', {}, 'Notifications activées'),
+    h('span', { class: 'small muted' }, 'Tu es prévenu·e des nouveaux sujets et des prières exaucées.'),
+    h('button', { class: 'btn', onclick: async () => { await disableNotifications(); toast('Notifications désactivées.'); render(); } }, 'Désactiver sur cet appareil')) : null;
+  return h('div', { class: 'card' },
+    h('strong', {}, 'Ne manque aucun sujet'),
+    h('span', { class: 'small muted' }, 'Reçois une notification quand l’équipe partage un nouveau sujet ou une prière exaucée.'),
+    h('button', { class: 'btn primary', onclick: enableNotifications }, 'Activer les notifications'));
+}
+
 function brand() {
   return h('div', { class: 'brand' },
     h('img', { src: 'icons/logo.jpg', alt: 'Symbole OSE.' }),
@@ -173,6 +251,7 @@ async function loadProfile(user) {
   }
   subscribe();
   render();
+  syncToken();
 }
 
 function stopListeners() { state.unsub.forEach((u) => u()); state.unsub = []; }
@@ -236,7 +315,10 @@ function subjectCard(s) {
       h('button', { class: 'btn link', onclick: () => viewSubjectForm(s) }, 'Modifier'),
       h('button', {
         class: 'btn link', onclick: async () => {
-          try { await updateDoc(doc(db, 'subjects', s.id), { status: s.status === 'exauce' ? 'en_cours' : 'exauce' }); }
+          try { const toAnswered = s.status !== 'exauce';
+          await updateDoc(doc(db, 'subjects', s.id), toAnswered
+            ? { status: 'exauce', answeredPending: !s.answeredNotified }
+            : { status: 'en_cours' }); }
           catch (e) { toast(frError(e)); }
         }
       }, s.status === 'exauce' ? 'Remettre en cours' : 'Marquer exaucé')) : null
@@ -265,6 +347,7 @@ function viewAccueil() {
     state.profile.role === 'public'
       ? h('div', { class: 'notice' }, 'Tu vois les sujets publics. Pour recevoir les sujets détaillés, demande à l’équipe de te passer intercesseur.')
       : null,
+    notifCard(),
     answered.length ? h('h2', {}, 'Prières exaucées') : null,
     answered.map(subjectCard),
     installHint()
@@ -294,6 +377,7 @@ function viewSubjectForm(s = null) {
   const detail = h('textarea', { maxlength: '2000' }); detail.value = s?.detail || '';
   const circle = h('select', {},
     ['public', 'intercesseurs', 'equipe'].map((c) => h('option', { value: c, selected: (s?.circle || 'intercesseurs') === c }, CIRCLE_LABEL[c])));
+  const notify = h('input', { type: 'checkbox', checked: true, style: 'min-height: 0; width: 22px; height: 22px' });
   const submit = h('button', { class: 'btn primary block', type: 'submit' }, s ? 'Enregistrer' : 'Publier le sujet');
 
   mount(
@@ -306,7 +390,8 @@ function viewSubjectForm(s = null) {
         try {
           if (s) await updateDoc(doc(db, 'subjects', s.id), data);
           else await addDoc(collection(db, 'subjects'), {
-            ...data, status: 'en_cours', prayedBy: [], author: state.profile.name || '', createdAt: serverTimestamp()
+            ...data, status: 'en_cours', prayedBy: [], author: state.profile.name || '', authorUid: state.user.uid,
+            notifyPending: notify.checked, createdAt: serverTimestamp()
           });
           toast(s ? 'Sujet modifié.' : 'Sujet publié.');
           state.tab = 'sujets'; render();
@@ -316,6 +401,8 @@ function viewSubjectForm(s = null) {
       h('label', {}, 'Titre', title),
       h('label', {}, 'Détails (facultatif)', detail),
       h('label', {}, 'Qui peut le voir ?', circle),
+      s ? null : h('label', { style: 'flex-direction: row; align-items: center; gap: 10px; font-weight: 500' },
+        notify, 'Envoyer une notification aux personnes concernées'),
       h('div', { class: 'notice' },
         h('strong', {}, 'Sécurité : '),
         'pas de prénom, photo ni lieu concernant les enfants et les ados en dehors du cercle Équipe. Les lieux sensibles restent dans le cercle Équipe.'),
@@ -364,8 +451,9 @@ function viewProfil() {
       h('strong', {}, state.profile.name || ''),
       h('span', { class: 'muted small' }, state.profile.email || ''),
       h('span', {}, 'Cercle : ', h('strong', {}, ROLE_LABEL[state.profile.role] || state.profile.role))),
+    notifCard(true),
     installHint(),
-    h('button', { class: 'btn block', onclick: () => signOut(auth) }, 'Se déconnecter'),
+    h('button', { class: 'btn block', onclick: logout }, 'Se déconnecter'),
     h('p', { class: 'small muted center' }, 'OSE. — Une équipe. Un même appel.')
   );
 }
