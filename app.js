@@ -54,7 +54,10 @@ function h(tag, attrs = {}, ...children) {
 }
 const $view = document.getElementById('view');
 const $nav = document.getElementById('nav');
-function mount(...nodes) { $view.replaceChildren(...nodes); window.scrollTo(0, 0); }
+function mount(...nodes) {
+  $view.replaceChildren(...nodes.flat(Infinity).filter((n) => n != null && n !== false));
+  window.scrollTo(0, 0);
+}
 function toast(msg) {
   const t = document.getElementById('toast');
   t.textContent = msg; t.hidden = false;
