@@ -67,7 +67,7 @@ async function send(subject, kind) {
       tokens: batch.map((d) => d.token),
       notification: { title, body },
       webpush: {
-        notification: { icon: APP_URL + 'icons/icon-192.png' },
+        notification: { icon: APP_URL + 'icon-192.png' },
         fcmOptions: { link: APP_URL }
       }
     });

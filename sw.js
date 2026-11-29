@@ -15,10 +15,10 @@ firebase.initializeApp({
 });
 firebase.messaging();
 
-const CACHE = 'ose-v2';
+const CACHE = 'ose-v3';
 const SHELL = [
   './', './index.html', './style.css', './app.js', './firebase-config.js', './manifest.webmanifest',
-  './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png', './icons/logo.jpg'
+  './icon-192.png', './icon-512.png', './apple-touch-icon.png', './logo.jpg'
 ];
 
 self.addEventListener('install', (e) => {

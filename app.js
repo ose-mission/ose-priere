@@ -165,7 +165,7 @@ function notifCard(full = false) {
 
 function brand() {
   return h('div', { class: 'brand' },
-    h('img', { src: 'icons/logo.jpg', alt: 'Symbole OSE.' }),
+    h('img', { src: 'logo.jpg', alt: 'Symbole OSE.' }),
     h('div', {},
       h('div', { class: 'name' }, 'OSE', h('span', { class: 'dot' }, '.')),
       h('div', { class: 'tagline' }, 'OBÉIR. SEMER. ESPÉRER.')));
