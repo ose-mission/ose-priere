@@ -23,12 +23,14 @@ admin.initializeApp({ credential: admin.credential.cert(JSON.parse(process.env.F
 const db = admin.firestore();
 const fcm = admin.messaging();
 
-const [newSnap, answeredSnap, newsSnap] = await Promise.all([
+const [newSnap, answeredSnap, newsSnap, progressSnap, msgSnap] = await Promise.all([
   db.collection('subjects').where('notifyPending', '==', true).get(),
   db.collection('subjects').where('answeredPending', '==', true).get(),
-  db.collection('news').where('notifyPending', '==', true).get()
+  db.collection('news').where('notifyPending', '==', true).get(),
+  db.collection('subjects').where('progressPending', '==', true).get(),
+  db.collection('messages').where('notifyPending', '==', true).get()
 ]);
-if (newSnap.empty && answeredSnap.empty && newsSnap.empty) {
+if ([newSnap, answeredSnap, newsSnap, progressSnap, msgSnap].every((x) => x.empty)) {
   console.log('Rien à envoyer.');
   process.exit(0);
 }
@@ -51,6 +53,15 @@ function message(subject, kind) {
       body: confidential ? 'Un sujet confidentiel vient d’être partagé.' : subject.title
     };
   }
+  if (kind === 'progress') {
+    return {
+      title: 'Des nouvelles d’un sujet que tu portes',
+      body: confidential ? 'Un sujet de l’équipe a avancé.' : `Des avancées : ${subject.title}`
+    };
+  }
+  if (kind === 'message') {
+    return { title: 'Nouvel encouragement', body: `${subject.fromName || 'Quelqu’un'} vous a laissé un mot.` };
+  }
   if (kind === 'news') {
     return {
       title: confidential ? 'Nouvelles de l’équipe (Équipe)' : 'Nouvelles d’OSE.',
@@ -64,8 +75,11 @@ function message(subject, kind) {
 }
 
 async function send(subject, kind) {
-  const allowed = WHO_SEES[subject.circle] || [];
-  const targets = devices.filter((d) => allowed.includes(roles[d.uid]) && !((kind === 'new' || kind === 'news') && d.uid === subject.authorUid));
+  const allowed = kind === 'message' ? ['equipe'] : (WHO_SEES[subject.circle] || []);
+  const praying = new Set(subject.prayedBy || []);
+  const targets = devices.filter((d) => allowed.includes(roles[d.uid])
+    && !((kind === 'new' || kind === 'news') && d.uid === subject.authorUid)
+    && !(kind === 'progress' && !praying.has(d.uid)));
   const { title, body } = message(subject, kind);
   let ok = 0;
   for (let i = 0; i < targets.length; i += 500) {
@@ -100,4 +114,14 @@ for (const d of newsSnap.docs) {
   const r = await send(d.data(), 'news');
   await d.ref.update({ notifyPending: false, notifiedAt: admin.firestore.FieldValue.serverTimestamp() });
   console.log(`Nouvelle ${d.id} : ${r.ok}/${r.total} appareils.`);
+}
+for (const d of progressSnap.docs) {
+  const r = await send(d.data(), 'progress');
+  await d.ref.update({ progressPending: false });
+  console.log(`Avancées ${d.id} : ${r.ok}/${r.total} appareils.`);
+}
+for (const d of msgSnap.docs) {
+  const r = await send(d.data(), 'message');
+  await d.ref.update({ notifyPending: false });
+  console.log(`Encouragement ${d.id} : ${r.ok}/${r.total} appareils.`);
 }

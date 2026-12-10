@@ -22,11 +22,12 @@ service cloud.firestore {
       );
     }
 
-    // Seul le changement de SA PROPRE présence dans prayedBy est autorisé.
-    function onlyMyPrayerChanged() {
-      let before = resource.data.prayedBy.toSet();
-      let after = request.resource.data.prayedBy.toSet();
-      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['prayedBy'])
+    // Réactions : chacun ne peut ajouter ou retirer que SA PROPRE présence dans une liste
+    // (prayedBy, thanksBy, encouragedBy, walkers), sans rien toucher d'autre.
+    function onlyMeToggled(field) {
+      let before = resource.data.get(field, []).toSet();
+      let after = request.resource.data.get(field, []).toSet();
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly([field])
         && after.difference(before).union(before.difference(after)).hasOnly([request.auth.uid]);
     }
 
@@ -64,20 +65,50 @@ service cloud.firestore {
         && request.resource.data.detail is string && request.resource.data.detail.size() <= 2000;
       allow update: if (isEquipe()
           && request.resource.data.circle in ['public', 'intercesseurs', 'equipe'])
-        || (canSee(resource.data.circle) && onlyMyPrayerChanged());
+        || (canSee(resource.data.circle) && (onlyMeToggled('prayedBy') || onlyMeToggled('thanksBy')));
       allow delete: if isEquipe();
     }
 
     // Tout le reste est fermé.
-    match /news/{id} {
-      allow read: if canSee(resource.data.circle);
-      allow create, update: if isEditor()
-        && request.resource.data.circle in ['public', 'intercesseurs', 'equipe']
+    function validNews() {
+      return request.resource.data.circle in ['public', 'intercesseurs', 'equipe']
         && request.resource.data.title is string && request.resource.data.title.size() <= 140
         && request.resource.data.text is string && request.resource.data.text.size() <= 5000
         && request.resource.data.photos is list && request.resource.data.photos.size() <= 2
         && request.resource.data.link is string && request.resource.data.link.size() <= 500;
+    }
+
+    match /news/{id} {
+      allow read: if canSee(resource.data.circle);
+      allow create: if isEditor() && validNews();
+      allow update: if (isEditor() && validNews())
+        || (canSee(resource.data.circle) && onlyMeToggled('encouragedBy'));
       allow delete: if isEditor();
+    }
+
+    // Espace de bienvenue : modifié par les éditeurs, « Je chemine avec vous » par chacun.
+    match /config/{docId} {
+      allow read: if hasProfile();
+      allow create, update: if docId == 'welcome' && (
+        (isEditor()
+          && request.resource.data.title is string && request.resource.data.title.size() <= 140
+          && request.resource.data.text is string && request.resource.data.text.size() <= 3000
+          && request.resource.data.photo is string && request.resource.data.photo.size() <= 400000
+          && request.resource.data.walkers is list)
+        || (hasProfile() && resource != null && onlyMeToggled('walkers')));
+      allow delete: if false;
+    }
+
+    // Encouragements : chacun peut écrire à l'équipe ; seule l'équipe les lit.
+    match /messages/{id} {
+      allow create: if hasProfile()
+        && request.resource.data.keys().hasOnly(['text', 'fromUid', 'fromName', 'createdAt', 'notifyPending'])
+        && request.resource.data.fromUid == request.auth.uid
+        && request.resource.data.text is string
+        && request.resource.data.text.size() > 0 && request.resource.data.text.size() <= 1000
+        && request.resource.data.fromName is string && request.resource.data.fromName.size() <= 60;
+      allow read, delete: if isEquipe();
+      allow update: if false;
     }
 
     match /{document=**} {

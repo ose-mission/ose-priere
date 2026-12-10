@@ -33,6 +33,8 @@ const state = {
   subjects: [],      // sujets visibles
   members: [],       // équipe seulement
   news: [],          // nouvelles visibles
+  welcome: null,     // espace de bienvenue (config/welcome)
+  messages: [],      // encouragements reçus (équipe seulement)
   tab: 'accueil',
   filter: 'tous',
   unsub: []
@@ -78,6 +80,7 @@ const ICON = {
   people: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.5 3.4-5.5 6.5-5.5s5.7 2 6.5 5.5"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18.5 14.8c1.6.8 2.7 2.6 3 5.2"/>',
   user: '<circle cx="12" cy="8" r="4"/><path d="M4 21c1-4 4.2-6 8-6s7 2 8 6"/>',
   check: '<path d="M20 6 9 17l-5-5"/>',
+  heart: '<path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/>',
   news: '<path d="M4 5h13v14H6a2 2 0 0 1-2-2z"/><path d="M17 9h3v8a2 2 0 0 1-2 2"/><path d="M8 9h5M8 13h5"/>'
 };
 const isEquipe = () => state.profile?.role === 'equipe';
@@ -276,6 +279,17 @@ function subscribe() {
       if (['accueil', 'sujets'].includes(state.tab)) render();
     }, (e) => toast(frError(e))));
   }
+  state.unsub.push(onSnapshot(doc(db, 'config', 'welcome'), (snap) => {
+    state.welcome = snap.exists() ? { exists: true, ...snap.data() } : { exists: false };
+    if (state.tab === 'accueil') render();
+  }, () => { state.welcome = { exists: false }; }));
+  if (isEquipe()) {
+    state.unsub.push(onSnapshot(collection(db, 'messages'), (snap) => {
+      state.messages = snap.docs.map((d) => ({ id: d.id, ...d.data() }))
+        .sort((a, b) => (b.createdAt?.toMillis?.() || Date.now()) - (a.createdAt?.toMillis?.() || Date.now()));
+      if (['accueil', 'encouragements'].includes(state.tab)) render();
+    }, () => {}));
+  }
   const newsByCircle = {};
   for (const c of circles) {
     const q = query(collection(db, 'news'), where('circle', '==', c));
@@ -307,39 +321,64 @@ async function togglePrayer(s) {
 }
 
 // ---------- Composants ----------
+async function toggleIn(ref, field, list) {
+  const uid = state.user.uid;
+  const on = (list || []).includes(uid);
+  try { await updateDoc(ref, { [field]: on ? arrayRemove(uid) : arrayUnion(uid) }); return !on; }
+  catch (e) { toast(frError(e)); return on; }
+}
+function reactButton({ list, label, onLabel, onclick, icon = ICON.heart, dark = false }) {
+  const on = (list || []).includes(state.user.uid);
+  return h('button', { class: 'btn ' + (on ? (dark ? 'ghost-light' : 'dark') : (dark ? 'primary' : '')), 'aria-pressed': String(on), onclick },
+    svg(on ? ICON.check : icon), on ? (onLabel || label) : label);
+}
 function prayButton(s, dark = false) {
   const prayed = (s.prayedBy || []).includes(state.user.uid);
-  if (prayed) {
-    return h('button', { class: 'btn ' + (dark ? 'ghost-light' : ''), 'aria-pressed': 'true', onclick: () => togglePrayer(s) },
-      svg(ICON.check), "J'ai prié");
+  return h('button', { class: 'btn ' + (prayed ? (dark ? 'ghost-light' : 'dark') : (dark ? 'primary' : '')), 'aria-pressed': String(prayed), onclick: () => togglePrayer(s) },
+    prayed ? svg(ICON.check) : null, prayed ? 'Je prie pour ce sujet' : 'Je prie pour ce sujet');
+}
+const STATUS_LABEL = { en_cours: 'En cours', avancees: 'Des avancées', exauce: 'Prière exaucée' };
+async function changeStatus(s, status) {
+  if (status === s.status) return;
+  let update = s.update || '';
+  if (status === 'avancees' || status === 'exauce') {
+    const t = prompt(status === 'exauce' ? 'Partage en une phrase comment Dieu a répondu (facultatif) :' : 'Qu’est-ce qui a avancé ? (une phrase, facultatif)', '');
+    if (t === null) { render(); return; }
+    update = t.trim().slice(0, 500);
   }
-  return h('button', { class: 'btn ' + (dark ? 'primary' : ''), 'aria-pressed': 'false', onclick: () => togglePrayer(s) },
-    dark ? 'Je prie pour ça' : "J'ai prié");
+  const data = { status, update };
+  if (status === 'avancees') data.progressPending = true;
+  if (status === 'exauce') data.answeredPending = !s.answeredNotified;
+  try { await updateDoc(doc(db, 'subjects', s.id), data); toast(STATUS_LABEL[status]); }
+  catch (e) { toast(frError(e)); }
 }
 
 function subjectCard(s) {
   const n = (s.prayedBy || []).length;
+  const t = (s.thanksBy || []).length;
+  const answered = s.status === 'exauce';
+  const statusSel = isEquipe() ? h('select', {
+    'aria-label': 'Statut du sujet', style: 'min-height: 40px; padding: 6px 10px; font-size: 14px',
+    onchange: (e) => changeStatus(s, e.target.value)
+  }, ['en_cours', 'avancees', 'exauce'].map((k) => h('option', { value: k, selected: (s.status || 'en_cours') === k }, STATUS_LABEL[k]))) : null;
   return h('article', { class: 'card' },
     h('div', { class: 'tags' },
       h('span', { class: 'tag' }, CIRCLE_LABEL[s.circle] || s.circle),
-      s.status === 'exauce' ? h('span', { class: 'tag answered' }, 'Exaucé') : null,
+      s.status === 'avancees' ? h('span', { class: 'tag answered' }, 'Des avancées') : null,
+      answered ? h('span', { class: 'tag answered' }, 'Prière exaucée') : null,
       s.circle === 'equipe' ? h('span', { class: 'tag private' }, 'Confidentiel') : null),
     h('h3', { class: 'title' }, s.title),
     s.detail ? h('p', { class: 'detail muted' }, s.detail) : null,
+    s.update && s.status !== 'en_cours' ? h('p', { class: 'update' }, h('strong', {}, answered ? 'Dieu a répondu : ' : 'Où on en est : '), s.update) : null,
     h('div', { class: 'row' },
       h('span', { class: 'small muted' }, n === 0 ? 'Personne encore' : n === 1 ? '1 personne prie' : `${n} personnes prient`),
-      prayButton(s)),
+      answered ? null : prayButton(s)),
+    answered ? h('div', { class: 'row' },
+      h('span', { class: 'small muted' }, t ? `${t} merci${t > 1 ? 's' : ''}` : ''),
+      reactButton({ list: s.thanksBy, label: 'Merci Seigneur !', onclick: () => toggleIn(doc(db, 'subjects', s.id), 'thanksBy', s.thanksBy) })) : null,
     isEquipe() ? h('div', { class: 'row' },
       h('button', { class: 'btn link', onclick: () => viewSubjectForm(s) }, 'Modifier'),
-      h('button', {
-        class: 'btn link', onclick: async () => {
-          try { const toAnswered = s.status !== 'exauce';
-          await updateDoc(doc(db, 'subjects', s.id), toAnswered
-            ? { status: 'exauce', answeredPending: !s.answeredNotified }
-            : { status: 'en_cours' }); }
-          catch (e) { toast(frError(e)); }
-        }
-      }, s.status === 'exauce' ? 'Remettre en cours' : 'Marquer exaucé')) : null
+      statusSel) : null
   );
 }
 
@@ -382,6 +421,9 @@ function newsCard(n, compact = false) {
     n.text ? h('p', { class: 'detail', style: compact ? 'display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden' : null }, n.text) : null,
     compact && n.text && n.text.length > 220 ? h('button', { class: 'btn link', style: 'align-self:flex-start', onclick: () => { state.tab = 'nouvelles'; render(); } }, 'Lire la suite') : null,
     link ? h('a', { class: 'btn', href: link, target: '_blank', rel: 'noopener noreferrer' }, n.linkLabel || 'Ouvrir le lien') : null,
+    h('div', { class: 'row' },
+      h('span', { class: 'small muted' }, (n.encouragedBy || []).length ? `${(n.encouragedBy || []).length} encouragement${(n.encouragedBy || []).length > 1 ? 's' : ''}` : ''),
+      reactButton({ list: n.encouragedBy, label: 'Je vous encourage', onclick: () => toggleIn(doc(db, 'news', n.id), 'encouragedBy', n.encouragedBy) })),
     isEquipe() ? h('button', {
       class: 'btn primary', onclick: () => viewSubjectForm(null, { title: 'Pour : ' + n.title, circle: n.circle })
     }, 'Prier pour ça') : null,
@@ -442,7 +484,7 @@ function viewNewsForm(n = null) {
 
   mount(
     h('button', { class: 'btn link', onclick: () => { state.tab = 'nouvelles'; render(); } }, '← Retour'),
-    h('h1', {}, n ? 'Modifier la nouvelle' : 'Nouvelle nouvelle'),
+    h('h1', {}, n ? 'Modifier la nouvelle' : 'Publier une nouvelle'),
     h('form', {
       onsubmit: async (e) => {
         e.preventDefault(); err.textContent = '';
@@ -479,8 +521,128 @@ function viewNewsForm(n = null) {
         notify, 'Envoyer une notification aux personnes concernées'),
       h('div', { class: 'notice' },
         h('strong', {}, 'Sécurité : '),
-        'aucun visage, prénom ni lieu permettant de reconnaître un enfant ou un ado en dehors du cercle Équipe. Pas de lieu sensible en Public.'),
+        'Nos enfants et nos ados sont missionnaires avec nous : on peut parler d’eux et prier pour eux. En Public : pas de gros plan sur leur visage, ni prénom ni lieu précis. Prénoms et détails : cercles Intercesseurs ou Équipe. Les lieux sensibles restent dans le cercle Équipe.'),
       err, submit)
+  );
+}
+
+// ---------- Bienvenue ----------
+const WELCOME_KEY = 'ose-welcome-folded';
+const DEFAULT_WELCOME = {
+  title: 'Et si nous avancions ensemble ?',
+  text: 'Bienvenue dans l’aventure OSE. !\n\nObéir. Semer. Espérer.\n\nNous sommes une équipe de familles réunies autour d’un même appel de Dieu : aimer, servir et semer l’espérance, notamment à Madagascar. Nos enfants et nos ados vivent cette mission avec nous.\n\nNous croyons que cette aventure ne se vit pas seuls. Cet espace vous permet de cheminer avec nous, de suivre la mission, de partager nos joies et nos défis, et de nous porter dans la prière.\n\nQue vous soyez à nos côtés depuis le début ou que vous veniez de nous rejoindre, nous sommes heureux de vous accueillir.\n\nEnsemble, semons l’espérance !\nL’équipe OSE.',
+  photo: ''
+};
+function welcomeCard() {
+  const w = state.welcome?.exists ? state.welcome : { ...DEFAULT_WELCOME, walkers: [] };
+  const folded = localStorage.getItem(WELCOME_KEY) === '1';
+  if (folded) {
+    return h('div', { class: 'card row', style: 'flex-direction: row' },
+      h('span', {}, h('span', { class: 'eyebrow' }, 'Bienvenue'), ' ', h('strong', {}, w.title)),
+      h('button', { class: 'btn link', onclick: () => { localStorage.removeItem(WELCOME_KEY); render(); } }, 'Relire'));
+  }
+  const walkers = w.walkers || [];
+  return h('section', { class: 'card welcome', 'aria-label': 'Bienvenue' },
+    h('span', { class: 'eyebrow' }, 'Bienvenue dans l’aventure'),
+    h('h2', { class: 'title' }, w.title),
+    w.photo ? h('div', { class: 'photos' }, h('img', { src: w.photo, alt: 'L’équipe OSE.' })) : null,
+    h('p', { class: 'detail' }, w.text),
+    state.welcome?.exists ? h('div', { class: 'row' },
+      h('span', { class: 'small muted' }, walkers.length ? `${walkers.length} personne${walkers.length > 1 ? 's' : ''} chemine${walkers.length > 1 ? 'nt' : ''} avec nous` : ''),
+      reactButton({ list: walkers, label: 'Je chemine avec vous', onclick: () => toggleIn(doc(db, 'config', 'welcome'), 'walkers', walkers) })) : null,
+    h('div', { class: 'row' },
+      h('button', { class: 'btn link', onclick: () => viewEncourageForm() }, 'Laisser un encouragement'),
+      h('button', { class: 'btn link', onclick: () => { localStorage.setItem(WELCOME_KEY, '1'); render(); } }, 'Réduire')),
+    isEditor() ? h('button', { class: 'btn', onclick: () => viewWelcomeForm() }, state.welcome?.exists ? 'Modifier l’accueil' : 'Personnaliser et activer l’accueil') : null
+  );
+}
+
+function viewWelcomeForm() {
+  const w = state.welcome?.exists ? state.welcome : DEFAULT_WELCOME;
+  let photo = w.photo || '';
+  const err = h('p', { class: 'error', role: 'alert' });
+  const title = h('input', { type: 'text', required: true, maxlength: '140', value: w.title || '' });
+  const text = h('textarea', { maxlength: '3000', style: 'min-height: 260px' }); text.value = w.text || '';
+  const thumbs = h('div', { class: 'photos' });
+  const fileInput = h('input', { type: 'file', accept: 'image/*', style: 'display:none' });
+  const addPhoto = h('button', { class: 'btn', type: 'button', onclick: () => fileInput.click() }, 'Choisir la photo d’équipe');
+  const submit = h('button', { class: 'btn primary block', type: 'submit' }, 'Enregistrer l’accueil');
+  function draw() {
+    thumbs.replaceChildren(...(photo ? [h('div', { class: 'thumb' }, h('img', { src: photo, alt: 'Photo d’équipe' }),
+      h('button', { type: 'button', class: 'btn', onclick: () => { photo = ''; draw(); } }, 'Retirer'))] : []));
+    addPhoto.textContent = photo ? 'Changer la photo' : 'Choisir la photo d’équipe';
+  }
+  fileInput.addEventListener('change', async () => {
+    const f = fileInput.files[0]; fileInput.value = ''; if (!f) return;
+    addPhoto.disabled = true;
+    try { photo = await compressPhoto(f); } catch { toast('Cette photo n’a pas pu être ajoutée.'); }
+    addPhoto.disabled = false; draw();
+  });
+  draw();
+  mount(
+    h('button', { class: 'btn link', onclick: () => { state.tab = 'accueil'; render(); } }, '← Retour'),
+    h('h1', {}, 'Espace de bienvenue'),
+    h('p', { class: 'small muted' }, 'Ce message reste en haut de l’accueil pour tout le monde, y compris le cercle Public. Vérifiez bien chaque information.'),
+    h('form', {
+      onsubmit: async (e) => {
+        e.preventDefault(); err.textContent = ''; submit.disabled = true;
+        const data = { title: title.value.trim(), text: text.value.trim(), photo, updatedAt: serverTimestamp() };
+        if (!state.welcome?.exists) data.walkers = [];
+        try {
+          await setDoc(doc(db, 'config', 'welcome'), data, { merge: true });
+          localStorage.removeItem(WELCOME_KEY);
+          toast('Accueil enregistré.'); state.tab = 'accueil'; render();
+        } catch (e2) { err.textContent = frError(e2); submit.disabled = false; }
+      }
+    },
+      h('label', {}, 'Titre', title),
+      h('label', {}, 'Message', text),
+      h('div', { class: 'card', style: 'gap: 12px' },
+        h('strong', {}, 'Photo officielle'),
+        h('span', { class: 'small muted' }, 'Adultes de l’équipe uniquement : ce message est public.'),
+        thumbs, addPhoto, fileInput),
+      err, submit)
+  );
+}
+
+function viewEncourageForm() {
+  const err = h('p', { class: 'error', role: 'alert' });
+  const text = h('textarea', { required: true, maxlength: '1000', style: 'min-height: 160px' });
+  const submit = h('button', { class: 'btn primary block', type: 'submit' }, 'Envoyer mon encouragement');
+  mount(
+    h('button', { class: 'btn link', onclick: () => { state.tab = 'accueil'; render(); } }, '← Retour'),
+    h('h1', {}, 'Laisser un encouragement'),
+    h('p', { class: 'muted' }, 'Un mot, un verset, une prière… Ton message est lu uniquement par l’équipe OSE.'),
+    h('form', {
+      onsubmit: async (e) => {
+        e.preventDefault(); err.textContent = '';
+        const t = text.value.trim(); if (!t) return;
+        submit.disabled = true;
+        try {
+          await addDoc(collection(db, 'messages'), {
+            text: t, fromUid: state.user.uid, fromName: state.profile.name || '', createdAt: serverTimestamp(), notifyPending: true
+          });
+          toast('Merci ! L’équipe a bien reçu ton message.'); state.tab = 'accueil'; render();
+        } catch (e2) { err.textContent = frError(e2); submit.disabled = false; }
+      }
+    }, h('label', {}, 'Ton message', text), err, submit)
+  );
+}
+
+function viewEncouragements() {
+  mount(
+    h('button', { class: 'btn link', onclick: () => { state.tab = 'accueil'; render(); } }, '← Retour'),
+    h('h1', {}, 'Encouragements reçus'),
+    h('p', { class: 'small muted' }, 'Visibles uniquement par l’équipe.'),
+    state.messages.length ? state.messages.map((m) => h('article', { class: 'card' },
+      h('div', { class: 'row' }, h('strong', {}, m.fromName || 'Anonyme'), h('span', { class: 'small muted' }, fmtDate(m.createdAt))),
+      h('p', { class: 'detail' }, m.text),
+      h('button', {
+        class: 'btn link', style: 'align-self: flex-start', onclick: async () => {
+          if (!confirm('Supprimer ce message ?')) return;
+          try { await deleteDoc(doc(db, 'messages', m.id)); } catch (e) { toast(frError(e)); }
+        }
+      }, 'Supprimer'))) : h('p', { class: 'muted' }, 'Pas encore de message.')
   );
 }
 
@@ -488,15 +650,26 @@ function viewNewsForm(n = null) {
 function viewAccueil() {
   const current = state.subjects.filter((s) => s.status !== 'exauce');
   const today = current[0];
-  const answered = state.subjects.filter((s) => s.status === 'exauce').slice(0, 3);
+  const answered = state.subjects.filter((s) => s.status === 'exauce' || s.status === 'avancees').slice(0, 2);
+  const weekAgo = Date.now() - 7 * 864e5;
+  const recentMsgs = state.messages.filter((m) => (m.createdAt?.toMillis?.() || Date.now()) > weekAgo).length;
   const first = (state.profile.name || '').split(' ')[0];
 
   mount(
     brand(),
     h('p', { class: 'muted' }, `Bonjour ${first}`),
+    welcomeCard(),
+    isEquipe() && state.messages.length ? h('button', { class: 'card', style: 'text-align: left; cursor: pointer', onclick: () => { state.tab = 'encouragements'; render(); } },
+      h('strong', {}, `${state.messages.length} encouragement${state.messages.length > 1 ? 's' : ''} reçu${state.messages.length > 1 ? 's' : ''}`),
+      h('span', { class: 'small muted' }, recentMsgs ? `dont ${recentMsgs} cette semaine · Lire` : 'Lire')) : null,
+    state.news[0] ? h('div', { class: 'row' }, h('h2', {}, 'Dernière nouvelle'),
+      h('button', { class: 'btn link', onclick: () => { state.tab = 'nouvelles'; render(); } }, 'Tout voir')) : null,
+    state.news[0] ? newsCard(state.news[0], true) : null,
+    h('div', { class: 'row' }, h('h2', {}, 'Prions ensemble'),
+      h('button', { class: 'btn link', onclick: () => { state.tab = 'sujets'; render(); } }, 'Tout voir')),
     today
       ? h('section', { class: 'card dark', 'aria-label': 'Sujet du jour' },
-          h('span', { class: 'eyebrow' }, 'Sujet du jour'),
+          h('span', { class: 'eyebrow' }, today.status === 'avancees' ? 'Sujet du jour · Des avancées' : 'Sujet du jour'),
           h('h2', { class: 'title' }, today.title),
           today.detail ? h('p', { class: 'detail muted' }, today.detail) : null,
           h('div', { class: 'row' },
@@ -507,10 +680,7 @@ function viewAccueil() {
       ? h('div', { class: 'notice' }, 'Tu vois les sujets publics. Pour recevoir les sujets détaillés, demande à l’équipe de te passer intercesseur.')
       : null,
     notifCard(),
-    state.news[0] ? h('div', { class: 'row' }, h('h2', {}, 'Dernière nouvelle'),
-      h('button', { class: 'btn link', onclick: () => { state.tab = 'nouvelles'; render(); } }, 'Tout voir')) : null,
-    state.news[0] ? newsCard(state.news[0], true) : null,
-    answered.length ? h('h2', {}, 'Prières exaucées') : null,
+    answered.length ? h('h2', {}, 'Dieu à l’œuvre') : null,
     answered.map(subjectCard),
     installHint()
   );
@@ -518,17 +688,18 @@ function viewAccueil() {
 
 function viewSujets() {
   const circles = VISIBLE[state.profile.role] || ['public'];
-  const filters = ['tous', ...circles];
-  const list = state.subjects.filter((s) => state.filter === 'tous' || s.circle === state.filter);
+  const filters = ['tous', 'oeuvre', ...circles];
+  const list = state.subjects.filter((s) => state.filter === 'tous'
+    || (state.filter === 'oeuvre' ? (s.status === 'exauce' || s.status === 'avancees') : s.circle === state.filter));
   mount(
     h('div', { class: 'row' },
-      h('h1', {}, 'Sujets de prière'),
+      h('h1', {}, 'Prions ensemble'),
       isEquipe() ? h('button', { class: 'btn dark', onclick: () => viewSubjectForm() }, '+ Ajouter') : null),
-    circles.length > 1 ? h('div', { class: 'chips', role: 'group', 'aria-label': 'Filtrer par cercle' },
-      filters.map((f) => h('button', {
+    h('div', { class: 'chips', role: 'group', 'aria-label': 'Filtrer les sujets' },
+      filters.filter((f) => circles.length > 1 || f === 'tous' || f === 'oeuvre').map((f) => h('button', {
         class: 'chip', 'aria-pressed': String(state.filter === f),
         onclick: () => { state.filter = f; render(); }
-      }, f === 'tous' ? 'Tous' : CIRCLE_LABEL[f]))) : null,
+      }, f === 'tous' ? 'Tous' : f === 'oeuvre' ? 'Dieu à l’œuvre' : CIRCLE_LABEL[f]))),
     list.length ? list.map(subjectCard) : h('p', { class: 'muted' }, 'Aucun sujet ici pour le moment.')
   );
 }
@@ -567,7 +738,7 @@ function viewSubjectForm(s = null, prefill = {}) {
         notify, 'Envoyer une notification aux personnes concernées'),
       h('div', { class: 'notice' },
         h('strong', {}, 'Sécurité : '),
-        'pas de prénom, photo ni lieu concernant les enfants et les ados en dehors du cercle Équipe. Les lieux sensibles restent dans le cercle Équipe.'),
+        'Nos enfants et nos ados sont missionnaires avec nous : on peut parler d’eux et prier pour eux. En Public : pas de gros plan sur leur visage, ni prénom ni lieu précis. Prénoms et détails : cercles Intercesseurs ou Équipe. Les lieux sensibles restent dans le cercle Équipe.'),
       err, submit),
     s ? h('button', {
       class: 'btn block', onclick: async () => {
@@ -624,6 +795,8 @@ function viewProfil() {
       h('span', { class: 'muted small' }, state.profile.email || ''),
       h('span', {}, 'Cercle : ', h('strong', {}, ROLE_LABEL[state.profile.role] || state.profile.role))),
     notifCard(true),
+    h('button', { class: 'btn block', onclick: () => viewEncourageForm() }, 'Laisser un encouragement à l’équipe'),
+    h('button', { class: 'btn block', onclick: () => { localStorage.removeItem(WELCOME_KEY); state.tab = 'accueil'; render(); } }, 'Relire le message de bienvenue'),
     installHint(),
     h('button', { class: 'btn block', onclick: logout }, 'Se déconnecter'),
     h('p', { class: 'small muted center' }, 'OSE. — Une équipe. Un même appel.')
@@ -635,7 +808,7 @@ function renderNav() {
   const tabs = [
     ['accueil', 'Accueil', ICON.home],
     ['nouvelles', 'Nouvelles', ICON.news],
-    ['sujets', 'Sujets', ICON.list],
+    ['sujets', 'Prières', ICON.list],
     isEquipe() ? ['membres', 'Membres', ICON.people] : null,
     ['profil', 'Profil', ICON.user]
   ].filter(Boolean);
@@ -650,7 +823,7 @@ function renderNav() {
 function render() {
   if (!state.user || !state.profile) return;
   renderNav();
-  ({ accueil: viewAccueil, nouvelles: viewNouvelles, sujets: viewSujets, membres: isEquipe() ? viewMembres : viewAccueil, profil: viewProfil }[state.tab] || viewAccueil)();
+  ({ accueil: viewAccueil, nouvelles: viewNouvelles, sujets: viewSujets, encouragements: isEquipe() ? viewEncouragements : viewAccueil, membres: isEquipe() ? viewMembres : viewAccueil, profil: viewProfil }[state.tab] || viewAccueil)();
 }
 
 // ---------- Démarrage ----------

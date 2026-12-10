@@ -123,3 +123,8 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-
 .thumb { display: flex; flex-direction: column; gap: 6px; }
 .thumb .btn { min-height: 40px; font-size: 13px; padding: 0 10px; }
 .nav button { font-size: 11px; }
+
+/* Bienvenue, avancées */
+.card.welcome { border-color: var(--orange); border-width: 1.5px; }
+.update { margin: 0; font-size: 14px; line-height: 1.5; background: var(--orange-clair); border-radius: 12px; padding: 10px 12px; white-space: pre-line; }
+button.card { font: inherit; color: inherit; width: 100%; }
