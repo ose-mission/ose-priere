@@ -15,7 +15,7 @@ firebase.initializeApp({
 });
 firebase.messaging();
 
-const CACHE = 'ose-v6';
+const CACHE = 'ose-v7';
 const SHELL = [
   './', './index.html', './style.css', './app.js', './firebase-config.js', './manifest.webmanifest',
   './icon-192.png', './icon-512.png', './apple-touch-icon.png', './logo.jpg'

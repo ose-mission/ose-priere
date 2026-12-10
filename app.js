@@ -57,6 +57,13 @@ function h(tag, attrs = {}, ...children) {
 }
 const $view = document.getElementById('view');
 const $nav = document.getElementById('nav');
+// Mise à jour en direct (données reçues) : garde la position de lecture et n'interrompt pas un formulaire.
+function rerender() {
+  if (state.inForm) return;
+  const y = window.scrollY;
+  render();
+  window.scrollTo(0, y);
+}
 function mount(...nodes) {
   $view.replaceChildren(...nodes.flat(Infinity).filter((n) => n != null && n !== false));
   window.scrollTo(0, 0);
@@ -276,18 +283,18 @@ function subscribe() {
       byCircle[c] = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
       state.subjects = Object.values(byCircle).flat()
         .sort((a, b) => (b.createdAt?.toMillis?.() || Date.now()) - (a.createdAt?.toMillis?.() || Date.now()));
-      if (['accueil', 'sujets'].includes(state.tab)) render();
+      if (['accueil', 'sujets'].includes(state.tab)) rerender();
     }, (e) => toast(frError(e))));
   }
   state.unsub.push(onSnapshot(doc(db, 'config', 'welcome'), (snap) => {
     state.welcome = snap.exists() ? { exists: true, ...snap.data() } : { exists: false };
-    if (state.tab === 'accueil') render();
+    if (state.tab === 'accueil') rerender();
   }, () => { state.welcome = { exists: false }; }));
   if (isEquipe()) {
     state.unsub.push(onSnapshot(collection(db, 'messages'), (snap) => {
       state.messages = snap.docs.map((d) => ({ id: d.id, ...d.data() }))
         .sort((a, b) => (b.createdAt?.toMillis?.() || Date.now()) - (a.createdAt?.toMillis?.() || Date.now()));
-      if (['accueil', 'encouragements'].includes(state.tab)) render();
+      if (['accueil', 'encouragements'].includes(state.tab)) rerender();
     }, () => {}));
   }
   const newsByCircle = {};
@@ -297,7 +304,7 @@ function subscribe() {
       newsByCircle[c] = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
       state.news = Object.values(newsByCircle).flat()
         .sort((a, b) => (b.createdAt?.toMillis?.() || Date.now()) - (a.createdAt?.toMillis?.() || Date.now()));
-      if (['accueil', 'nouvelles'].includes(state.tab)) render();
+      if (['accueil', 'nouvelles'].includes(state.tab)) rerender();
     }, (e) => toast(frError(e))));
   }
   if (isEquipe()) {
@@ -306,7 +313,7 @@ function subscribe() {
         .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'fr'));
       const me = state.members.find((m) => m.id === state.user.uid);
       if (me) state.profile = { ...state.profile, ...me };
-      if (['membres', 'nouvelles', 'accueil'].includes(state.tab)) render();
+      if (['membres', 'nouvelles', 'accueil'].includes(state.tab)) rerender();
     }, (e) => toast(frError(e))));
   }
 }
@@ -324,7 +331,11 @@ async function togglePrayer(s) {
 async function toggleIn(ref, field, list) {
   const uid = state.user.uid;
   const on = (list || []).includes(uid);
-  try { await updateDoc(ref, { [field]: on ? arrayRemove(uid) : arrayUnion(uid) }); return !on; }
+  try {
+    await updateDoc(ref, { [field]: on ? arrayRemove(uid) : arrayUnion(uid) });
+    if (!on) toast({ encouragedBy: 'Merci pour ton encouragement !', thanksBy: 'Merci Seigneur !', walkers: 'Merci de cheminer avec nous !' }[field] || 'Merci !');
+    return !on;
+  }
   catch (e) { toast(frError(e)); return on; }
 }
 function reactButton({ list, label, onLabel, onclick, icon = ICON.heart, dark = false }) {
@@ -449,6 +460,7 @@ function viewNouvelles() {
 }
 
 function viewNewsForm(n = null) {
+  state.inForm = true;
   let photos = [...(n?.photos || [])];
   const err = h('p', { class: 'error', role: 'alert' });
   const title = h('input', { type: 'text', required: true, maxlength: '140', value: n?.title || '' });
@@ -558,6 +570,7 @@ function welcomeCard() {
 }
 
 function viewWelcomeForm() {
+  state.inForm = true;
   const w = state.welcome?.exists ? state.welcome : DEFAULT_WELCOME;
   let photo = w.photo || '';
   const err = h('p', { class: 'error', role: 'alert' });
@@ -606,6 +619,7 @@ function viewWelcomeForm() {
 }
 
 function viewEncourageForm() {
+  state.inForm = true;
   const err = h('p', { class: 'error', role: 'alert' });
   const text = h('textarea', { required: true, maxlength: '1000', style: 'min-height: 160px' });
   const submit = h('button', { class: 'btn primary block', type: 'submit' }, 'Envoyer mon encouragement');
@@ -705,6 +719,7 @@ function viewSujets() {
 }
 
 function viewSubjectForm(s = null, prefill = {}) {
+  state.inForm = true;
   const err = h('p', { class: 'error', role: 'alert' });
   const title = h('input', { type: 'text', required: true, maxlength: '140', value: s?.title || (prefill.title || '').slice(0, 140) });
   const detail = h('textarea', { maxlength: '2000' }); detail.value = s?.detail || '';
@@ -822,6 +837,7 @@ function renderNav() {
 
 function render() {
   if (!state.user || !state.profile) return;
+  state.inForm = false;
   renderNav();
   ({ accueil: viewAccueil, nouvelles: viewNouvelles, sujets: viewSujets, encouragements: isEquipe() ? viewEncouragements : viewAccueil, membres: isEquipe() ? viewMembres : viewAccueil, profil: viewProfil }[state.tab] || viewAccueil)();
 }
